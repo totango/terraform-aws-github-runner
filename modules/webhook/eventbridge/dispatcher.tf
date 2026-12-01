@@ -114,6 +114,8 @@ resource "aws_iam_role_policy_attachment" "dispatcher_vpc_execution_role" {
 }
 
 resource "aws_iam_role_policy" "dispatcher_sqs" {
+  count = length(var.config.sqs_job_queues_arns) > 0 ? 1 : 0
+
   name = "publish-sqs-policy"
   role = aws_iam_role.dispatcher_lambda.name
 
