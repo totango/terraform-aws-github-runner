@@ -116,6 +116,8 @@ resource "aws_iam_role_policy_attachment" "webhook_vpc_execution_role" {
 }
 
 resource "aws_iam_role_policy" "webhook_sqs" {
+  count = length(var.config.sqs_job_queues_arns) > 0 ? 1 : 0
+
   name = "publish-sqs-policy"
   role = aws_iam_role.webhook_lambda.name
 
