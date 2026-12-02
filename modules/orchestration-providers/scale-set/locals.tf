@@ -76,7 +76,7 @@ locals {
           minRunners         = var.runner_configs[runner_name].scale_set.runner.min_runners
           maxRunners         = var.runner_configs[runner_name].scale_set.runner.max_runners
           bootTimeoutMinutes = var.runner_configs[runner_name].scale_set.runner.boot_time_in_minutes
-          workFolder         = "_work"
+          workFolder         = var.runner_configs[runner_name].scale_set.runner.work_folder
           sslVerify          = var.runner_configs[runner_name].github.enterprise_server.ssl_verify
           forceGhes          = var.runner_configs[runner_name].github.enterprise_server.url != null
           sessionOwner = (

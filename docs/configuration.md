@@ -370,8 +370,12 @@ non-empty value; use an immutable digest.
 | `tags` | `{}` | Tags applied to scale-set resources. |
 
 The scale-set lane itself defaults to `runner.group_name = "Default"`,
-`runner.min_runners = 0`, `runner.max_runners = 10`, and
-`runner.boot_time_in_minutes = 10`. Configure the GitHub scope, scale-set
+`runner.min_runners = 0`, `runner.max_runners = 10`,
+`runner.boot_time_in_minutes = 10`, and `runner.work_folder = "_work"` (relative to the
+runner directory). Set `runner.work_folder` to an absolute path such as `/home/runner/work` to match
+the workspace layout of GitHub-hosted runners: `actions/cache` stores paths relative to
+`GITHUB_WORKSPACE` and versions entries by path, so caches saved by GitHub-hosted jobs only restore
+to the same locations when the layout matches. Configure the GitHub scope, scale-set
 name, runner owner, and GitHub App SSM references in the lane; credential values
 are not placed in the controller manifest.
 

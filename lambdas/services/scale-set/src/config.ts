@@ -275,15 +275,17 @@ function validateGitHubConfigUrl(raw: string, path: string): string {
   return url.toString().replace(/\/$/, '');
 }
 
+// A relative path is resolved by the runner under its install directory; an absolute path (for example
+// /home/runner/work, the GitHub-hosted layout) is used as is.
 function validateWorkFolder(value: string, path: string): string {
+  const relative = value.startsWith('/') ? value.slice(1) : value;
   if (
     value.length > 128 ||
-    value.startsWith('/') ||
     value.includes('\\') ||
-    value.split('/').some((part) => part === '' || part === '.' || part === '..') ||
+    relative.split('/').some((part) => part === '' || part === '.' || part === '..') ||
     !/^[A-Za-z0-9._/-]+$/.test(value)
   ) {
-    throw new ScaleSetConfigurationError(`${path} must be a safe relative path`);
+    throw new ScaleSetConfigurationError(`${path} must be a safe relative or absolute path`);
   }
   return value;
 }

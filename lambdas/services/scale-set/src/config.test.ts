@@ -122,6 +122,29 @@ describe('parseScaleSetControllerManifest', () => {
     });
   });
 
+  it('accepts an absolute work folder', () => {
+    expect(parseScaleSetReconcilerConfig(runnerConfig({ workFolder: '/home/runner/work' }), 0, 'group')).toMatchObject({
+      workFolder: '/home/runner/work',
+    });
+  });
+
+  it.each([
+    '/',
+    '//home/runner',
+    '/home/../etc',
+    '/home/./runner',
+    'a//b',
+    '../work',
+    'work/',
+    '/home/runner/work/',
+    'C:\\work',
+    '/home/run ner',
+  ])('rejects the unsafe work folder %s', (workFolder) => {
+    expect(() => parseScaleSetReconcilerConfig(runnerConfig({ workFolder }), 0, 'group')).toThrow(
+      'must be a safe relative or absolute path',
+    );
+  });
+
   it('accepts a runner-group name for runtime ID resolution', () => {
     expect(
       parseScaleSetReconcilerConfig(runnerConfig({ runnerGroupName: 'self-hosted-linux' }), 0, 'group'),

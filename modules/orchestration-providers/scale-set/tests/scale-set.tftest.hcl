@@ -1179,3 +1179,65 @@ run "rejects_runtime_invalid_credential_parameter_name" {
 
   expect_failures = [terraform_data.validate_contract]
 }
+
+run "defaults_work_folder_to_runner_relative" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for manifest in values(local.group_controller_manifests) : alltrue([
+        for reconciler in jsondecode(manifest).reconcilers : reconciler.workFolder == "_work"
+      ])
+    ])
+    error_message = "The work folder must default to _work under the runner directory."
+  }
+}
+
+run "passes_an_absolute_work_folder" {
+  command = plan
+
+  variables {
+    runner_configs = merge(run.base_runner_configs.runner_configs, {
+      microvm = merge(run.base_runner_configs.runner_configs.microvm, {
+        scale_set = merge(run.base_runner_configs.runner_configs.microvm.scale_set, {
+          runner = merge(run.base_runner_configs.runner_configs.microvm.scale_set.runner, {
+            work_folder = "/home/runner/work"
+          })
+        })
+      })
+    })
+  }
+
+  assert {
+    condition = anytrue([
+      for manifest in values(local.group_controller_manifests) : anytrue([
+        for reconciler in jsondecode(manifest).reconcilers : (
+          reconciler.runnerConfigName == "microvm" && reconciler.workFolder == "/home/runner/work"
+        )
+      ])
+    ])
+    error_message = "An absolute work folder must reach the reconciler manifest unchanged."
+  }
+}
+
+run "rejects_work_folder_with_parent_segment" {
+  command = plan
+
+  plan_options {
+    target = [terraform_data.validate_contract]
+  }
+
+  variables {
+    runner_configs = merge(run.base_runner_configs.runner_configs, {
+      microvm = merge(run.base_runner_configs.runner_configs.microvm, {
+        scale_set = merge(run.base_runner_configs.runner_configs.microvm.scale_set, {
+          runner = merge(run.base_runner_configs.runner_configs.microvm.scale_set.runner, {
+            work_folder = "/home/../etc"
+          })
+        })
+      })
+    })
+  }
+
+  expect_failures = [terraform_data.validate_contract]
+}

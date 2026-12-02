@@ -32,6 +32,7 @@ locals {
           min_runners          = runner_config.orchestration_provider.scale_set.runner.min_runners
           max_runners          = runner_config.orchestration_provider.scale_set.runner.max_runners
           boot_time_in_minutes = runner_config.orchestration_provider.scale_set.runner.boot_time_in_minutes
+          work_folder          = runner_config.orchestration_provider.scale_set.runner.work_folder
         }
       }
       compute_provider = module.runner_configs[runner_name].compute_provider_contract

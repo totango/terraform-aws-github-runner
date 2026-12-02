@@ -434,6 +434,7 @@ variable "multi_runner_config" {
           min_runners          = optional(number, 0)
           max_runners          = optional(number, 10)
           boot_time_in_minutes = optional(number, 10)
+          work_folder          = optional(string, "_work")
         }), {})
       }), null)
     }), {})

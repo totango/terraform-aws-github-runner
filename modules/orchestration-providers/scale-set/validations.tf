@@ -139,6 +139,18 @@ resource "terraform_data" "validate_contract" {
     precondition {
       condition = alltrue([
         for runner_config in values(var.runner_configs) : (
+          length(runner_config.scale_set.runner.work_folder) <= 128 &&
+          can(regex("^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$", runner_config.scale_set.runner.work_folder)) &&
+          !contains(split("/", trimprefix(runner_config.scale_set.runner.work_folder, "/")), ".") &&
+          !contains(split("/", trimprefix(runner_config.scale_set.runner.work_folder, "/")), "..")
+        )
+      ])
+      error_message = "scale_set.runner.work_folder must be a relative path under the runner directory or an absolute path, at most 128 characters of A-Z, a-z, 0-9, '.', '_', '-' and '/', with no empty, '.' or '..' segments."
+    }
+
+    precondition {
+      condition = alltrue([
+        for runner_config in values(var.runner_configs) : (
           can(regex("^[a-z][a-z0-9_-]{0,63}$", runner_config.compute_provider.type)) &&
           can(keys(jsondecode(runner_config.compute_provider.capabilities.scale_set.configuration_json))) &&
           length(runner_config.compute_provider.capabilities.scale_set.environment_variables) <= 64 &&
