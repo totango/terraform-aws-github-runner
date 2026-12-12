@@ -306,6 +306,18 @@ run "groups_by_compute_provider_and_hardens_each_task" {
     error_message = "Each task definition must contain one hardened controller container using manifest configuration and /healthz liveness."
   }
 
+  # ECS returns these keys as empty lists in DescribeTaskDefinition; a definition that leaves any of them
+  # out differs from the stored one on every plan and is replaced on every apply.
+  assert {
+    condition = alltrue([
+      for task in values(aws_ecs_task_definition.controller) : alltrue([
+        for key in ["mountPoints", "portMappings", "systemControls", "volumesFrom"] :
+        jsondecode(task.container_definitions)[0][key] == []
+      ]) && jsondecode(task.container_definitions)[0].linuxParameters.capabilities.add == []
+    ])
+    error_message = "Container definitions must spell out the empty lists ECS returns, so an unchanged definition plans no replacement."
+  }
+
   assert {
     condition = (
       contains(flatten([
