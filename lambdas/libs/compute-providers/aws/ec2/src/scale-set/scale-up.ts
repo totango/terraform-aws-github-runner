@@ -127,7 +127,7 @@ function validateJitResult(
   }
 }
 
-async function terminateUnpublishedRunner(
+export async function terminateUnpublishedRunner(
   instanceId: string,
   state: MutableReconcileState,
   runners: Ec2RunnerResourceOperations,
