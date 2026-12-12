@@ -1,5 +1,6 @@
 import { EC2Client } from '@aws-sdk/client-ec2';
 import { SSMClient } from '@aws-sdk/client-ssm';
+import { createChildLogger } from '@aws-github-runner/aws-powertools-util';
 
 import type { ScaleSetComputeProvider, ScaleSetReconcileResult } from '../../../../scale-set';
 import { createEc2RunnerClient } from '../runners';
@@ -9,7 +10,7 @@ import {
   type CreateEc2ScaleSetProviderInput,
   type Ec2ScaleSetProviderConfig,
 } from './configuration';
-import { listOwnedRunners, servingCapacity, type OwnedEc2Runner } from './inventory';
+import { isAbandonedLaunch, listOwnedRunners, servingCapacity, type OwnedEc2Runner } from './inventory';
 import {
   emptyState,
   finish,
@@ -20,7 +21,7 @@ import {
   validateDesiredRunners,
 } from './reconcile';
 import { scaleDown } from './scale-down';
-import { scaleUp } from './scale-up';
+import { scaleUp, terminateUnpublishedRunner } from './scale-up';
 
 export type { CreateEc2ScaleSetProviderInput, Ec2ScaleSetProviderConfig } from './configuration';
 export { parseEc2ScaleSetProviderConfig } from './configuration';
@@ -32,6 +33,8 @@ export {
   EC2_SCALE_SET_ID_TAG,
   EC2_SCALE_SET_STATE_TAG,
 } from './inventory';
+
+const logger = createChildLogger('ec2-scale-set');
 
 const RETAINED_CAPACITY_REPLACEMENT_SURGE = 1;
 
@@ -97,13 +100,27 @@ export function createEc2ScaleSetProvider(
       }
 
       const state = emptyState(ownedRunners.length);
-      const servingRunners = servingCapacity(normalizedInput, ownedRunners, request, state, now());
+      const currentTime = now();
+      const liveRunners: OwnedEc2Runner[] = [];
+      for (const runner of ownedRunners) {
+        if (!isAbandonedLaunch(runner, currentTime)) {
+          liveRunners.push(runner);
+          continue;
+        }
+        logger.warn('scale_set_ec2_abandoned_launch_terminating', {
+          instanceId: runner.instanceId,
+          launchTime: runner.launchTime?.toISOString(),
+        });
+        await terminateUnpublishedRunner(runner.instanceId, state, runnerOperations, request.signal);
+        if (state.retainedUnknownResourceIds.has(runner.instanceId)) liveRunners.push(runner);
+      }
+      const servingRunners = servingCapacity(normalizedInput, liveRunners, request, state, currentTime);
 
       if (servingRunners.length < request.desiredRunners) {
         const capacityDeficit = request.desiredRunners - servingRunners.length;
         const availableReplacementSlots = Math.max(
           0,
-          request.desiredRunners + RETAINED_CAPACITY_REPLACEMENT_SURGE - ownedRunners.length,
+          request.desiredRunners + RETAINED_CAPACITY_REPLACEMENT_SURGE - liveRunners.length,
         );
         const launchCount = Math.min(capacityDeficit, availableReplacementSlots);
         if (launchCount > 0) {

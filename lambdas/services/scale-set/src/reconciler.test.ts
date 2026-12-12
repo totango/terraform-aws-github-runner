@@ -39,8 +39,8 @@ const config: ScaleSetReconcilerConfig = {
 
 const serviceConfig: Pick<
   ScaleSetServiceConfig,
-  'sessionCloseTimeoutMs' | 'reconnectInitialBackoffMs' | 'reconnectMaxBackoffMs'
-> = { sessionCloseTimeoutMs: 100, reconnectInitialBackoffMs: 1, reconnectMaxBackoffMs: 10 };
+  'sessionCloseTimeoutMs' | 'reconnectInitialBackoffMs' | 'reconnectMaxBackoffMs' | 'shutdownTimeoutMs'
+> = { sessionCloseTimeoutMs: 100, reconnectInitialBackoffMs: 1, reconnectMaxBackoffMs: 10, shutdownTimeoutMs: 60_000 };
 
 function result(overrides: Partial<ScaleSetReconcileResult> = {}): ScaleSetReconcileResult {
   return {
@@ -311,6 +311,66 @@ describe('ScaleSetReconciler', () => {
     });
   });
 
+  it('lets an in-flight reconciliation finish its launches when shutdown is requested', async () => {
+    const abort = new AbortController();
+    const session = {
+      session: { statistics: undefined },
+      getMessage: vi.fn().mockResolvedValue(message()),
+      acquireJobs: vi.fn().mockResolvedValue([99]),
+      deleteMessage: vi.fn(),
+      close: vi.fn(),
+    };
+    let signalAfterShutdown: boolean | undefined;
+    let jitSignal: AbortSignal | undefined;
+    const reconcile = vi.fn(async (request) => {
+      // SIGTERM arrives after CreateFleet, before the JIT configuration is published.
+      abort.abort(new Error('received SIGTERM'));
+      await request.generateJitConfiguration({ runnerName: 'runner-1' }).catch(() => undefined);
+      signalAfterShutdown = request.signal.aborted;
+      return result();
+    });
+    const { client, dependencies } = fixture({ session, reconcile });
+    vi.mocked(client.generateJitRunnerConfig).mockImplementation(async (_runner, _scaleSetId, options) => {
+      jitSignal = options?.signal;
+      throw new Error('stop after the signal check');
+    });
+    await new ScaleSetReconciler(config, serviceConfig, dependencies).run(abort.signal, reporter());
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(signalAfterShutdown).toBe(false);
+    expect(jitSignal?.aborted).toBe(false);
+    expect(session.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the shutdown drain of an in-flight reconciliation', async () => {
+    vi.useFakeTimers();
+    try {
+      const abort = new AbortController();
+      const session = {
+        session: { statistics: undefined },
+        getMessage: vi.fn().mockResolvedValue(message()),
+        acquireJobs: vi.fn().mockResolvedValue([99]),
+        deleteMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      const reconcile = vi.fn(
+        (request) =>
+          new Promise<ScaleSetReconcileResult>((_resolve, reject) => {
+            abort.abort(new Error('received SIGTERM'));
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
+          }),
+      );
+      const { dependencies } = fixture({ session, reconcile });
+      const run = new ScaleSetReconciler(config, serviceConfig, dependencies).run(abort.signal, reporter());
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(session.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await run;
+      expect(session.close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reconnects and retries when reconciliation rejects', async () => {
     const abort = new AbortController();
     const session = {
@@ -471,7 +531,7 @@ describe('ScaleSetReconciler', () => {
     await new ScaleSetReconciler(config, serviceConfig, dependencies).run(abort.signal, reporter());
 
     expect(order).toEqual(['delete', 'acquire', 'reconcile', 'actions-refetch']);
-    expect(client.removeRunner).toHaveBeenCalledWith(5, { signal: abort.signal });
+    expect(client.removeRunner).toHaveBeenCalledWith(5, { signal: expect.any(AbortSignal) });
     expect(session.deleteMessage).toHaveBeenCalledOnce();
     expect(session.acquireJobs).toHaveBeenCalledTimes(1);
   });

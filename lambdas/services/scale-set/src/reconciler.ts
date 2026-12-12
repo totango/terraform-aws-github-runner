@@ -104,7 +104,7 @@ export class ScaleSetReconciler {
     private readonly config: ScaleSetReconcilerConfig,
     private readonly serviceConfig: Pick<
       ScaleSetServiceConfig,
-      'sessionCloseTimeoutMs' | 'reconnectInitialBackoffMs' | 'reconnectMaxBackoffMs'
+      'sessionCloseTimeoutMs' | 'reconnectInitialBackoffMs' | 'reconnectMaxBackoffMs' | 'shutdownTimeoutMs'
     >,
     private readonly dependencies: ScaleSetReconcilerDependencies,
   ) {
@@ -385,17 +385,26 @@ export class ScaleSetReconciler {
       this.config.minRunners,
       this.config.maxRunners,
     );
-    const callbacks = this.createReconcileCallbacks(client, signal);
-    const result = await this.reconcileProvider(provider, {
-      desiredRunners,
-      busyRunners: statistics.totalBusyRunners,
-      bootTimeoutMinutes: this.config.bootTimeoutMinutes,
-      runnerStates: this.lifecycleStates(),
-      ...callbacks,
-    });
-    validateProviderResult(result, desiredRunners);
-    this.logReconciliationResult(result, desiredRunners);
-    throwIfProviderError(result);
+    // A reconcile that has started runs to completion on shutdown: aborting it between CreateFleet and the
+    // JIT publication leaves instances that never get a runner configuration and hold capacity until their
+    // boot timeout. Half of the shutdown timeout bounds the drain; the session close gets the rest.
+    signal.throwIfAborted();
+    const drain = drainSignal(signal, this.serviceConfig.shutdownTimeoutMs / 2);
+    try {
+      const callbacks = this.createReconcileCallbacks(client, drain.signal);
+      const result = await this.reconcileProvider(provider, {
+        desiredRunners,
+        busyRunners: statistics.totalBusyRunners,
+        bootTimeoutMinutes: this.config.bootTimeoutMinutes,
+        runnerStates: this.lifecycleStates(),
+        ...callbacks,
+      });
+      validateProviderResult(result, desiredRunners);
+      this.logReconciliationResult(result, desiredRunners);
+      throwIfProviderError(result);
+    } finally {
+      drain.dispose();
+    }
   }
 
   private createReconcileCallbacks(client: ScaleSetReconcilerClient, signal: AbortSignal) {
@@ -583,6 +592,31 @@ export function calculateDesiredRunners(totalAssignedJobs: number, minRunners: n
   // maxRunners bounds newly requested idle capacity, but an operator reducing
   // it must never make already-assigned work a scale-down target.
   return Math.max(totalAssignedJobs, Math.min(maxRunners, minRunners + totalAssignedJobs));
+}
+
+export interface DrainSignal {
+  signal: AbortSignal;
+  dispose(): void;
+}
+
+/**
+ * A signal that aborts graceMs after `signal` aborts, with the same reason. dispose() releases the
+ * listener and the timer once the guarded work is done.
+ */
+export function drainSignal(signal: AbortSignal, graceMs: number): DrainSignal {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = () => {
+    timer = setTimeout(() => controller.abort(signal.reason), graceMs);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    dispose() {
+      signal.removeEventListener('abort', onAbort);
+      clearTimeout(timer);
+    },
+  };
 }
 
 export function calculateReconnectDelay(

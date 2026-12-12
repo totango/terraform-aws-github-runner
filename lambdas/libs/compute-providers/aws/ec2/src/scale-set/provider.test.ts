@@ -59,10 +59,11 @@ describe('EC2 scale-set provider orchestration', () => {
   it.each(['provisioning', 'publishing'])(
     'retains interrupted %s capacity but provisions a replacement',
     async (scaleSetState) => {
+      // Within the abandoned-launch grace: another controller may still be configuring it.
       const stuck = ownedInstance(
         'i-stuck',
         scaleSetState === 'publishing' ? { runnerId: 100, runnerName: 'runner-i-stuck' } : undefined,
-        { scaleSetState },
+        { scaleSetState, launchTime: new Date('2026-08-24T10:04:00Z') },
       );
       const replacement = 'i-1234567890abcdef0';
       ec2Mock
@@ -104,7 +105,10 @@ describe('EC2 scale-set provider orchestration', () => {
 
   it('caps retained-capacity replacement surge when every replacement remains ambiguous', async () => {
     const ambiguous = [
-      ownedInstance('i-stuck-1', undefined, { scaleSetState: 'provisioning' }),
+      ownedInstance('i-stuck-1', undefined, {
+        scaleSetState: 'provisioning',
+        launchTime: new Date('2026-08-24T10:04:00Z'),
+      }),
       ownedInstance('i-stuck-2', { runnerId: 102, runnerName: 'runner-i-stuck-2' }, { scaleSetState: 'publishing' }),
     ];
     ec2Mock.on(DescribeInstancesCommand).resolves({ Reservations: [{ Instances: ambiguous }] });
@@ -119,6 +123,38 @@ describe('EC2 scale-set provider orchestration', () => {
     });
     expect(ec2Mock).not.toHaveReceivedCommand(CreateFleetCommand);
   });
+
+  it.each([undefined, 'provisioning'])(
+    'terminates a launch abandoned before its JIT configuration (state %s) and replaces it',
+    async (scaleSetState) => {
+      // A controller stopped between CreateFleet and the identity tags: the instance has no runner name, no
+      // runner id and no JIT parameter, and is past the grace in which a live controller would tag it.
+      const abandoned = ownedInstance('i-abandoned', undefined, {
+        scaleSetState,
+        launchTime: new Date('2026-08-24T09:59:00Z'),
+      });
+      if (scaleSetState === undefined) {
+        abandoned.Tags = abandoned.Tags?.filter((tag) => tag.Key !== 'ghr:scale_set_state');
+      }
+      const replacement = 'i-1234567890abcdef0';
+      ec2Mock.on(DescribeInstancesCommand).resolves({ Reservations: [{ Instances: [abandoned] }] });
+      ec2Mock.on(TerminateInstancesCommand).resolves({});
+      ec2Mock.on(CreateFleetCommand).resolves({ Instances: [{ InstanceIds: [replacement] }] });
+
+      const result = await createTestProvider().reconcile(createRequest());
+
+      expect(ec2Mock).toHaveReceivedCommandWith(TerminateInstancesCommand, { InstanceIds: ['i-abandoned'] });
+      expect(result).toMatchObject({
+        status: 'converged',
+        currentRunners: 1,
+        actions: { launched: 1, terminated: 1, retainedUnknown: 0 },
+        errors: [],
+      });
+      expect(ssmMock).toHaveReceivedCommandWith(PutParameterCommand, {
+        Name: `${config.jitConfigParameterPath}/${replacement}`,
+      });
+    },
+  );
 
   it('propagates cancellation instead of converting shutdown into a retry result', async () => {
     const abort = new AbortController();

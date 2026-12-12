@@ -22,6 +22,8 @@ resource "aws_ecs_task_definition" "controller" {
     }
   }
 
+  # ECS returns these keys as empty lists. Leaving them out makes every plan see a changed definition and
+  # replace it, and each replacement restarts the controllers (SIGTERM mid-reconcile).
   container_definitions = jsonencode([
     {
       name                   = "scale-set-controller"
@@ -32,9 +34,14 @@ resource "aws_ecs_task_definition" "controller" {
       readonlyRootFilesystem = true
       stopTimeout            = var.container.stop_timeout_seconds
       versionConsistency     = "enabled"
+      mountPoints            = []
+      portMappings           = []
+      systemControls         = []
+      volumesFrom            = []
       linuxParameters = {
         initProcessEnabled = true
         capabilities = {
+          add  = []
           drop = ["ALL"]
         }
       }

@@ -176,6 +176,21 @@ export function matchingRunnerState(
   return state;
 }
 
+// A launch whose controller stopped between CreateFleet and the runner identity tags (SIGKILL, a crash, a
+// network partition) never gets a JIT configuration: its instance can only wait for its boot timeout. The
+// identity tags come seconds after CreateFleet, so after this grace no live controller is still
+// configuring it.
+export const ABANDONED_LAUNCH_GRACE_MINUTES = 5;
+
+/** Launched, but no JIT configuration was ever published for it, and none can be in flight any more. */
+export function isAbandonedLaunch(runner: OwnedEc2Runner, now: number): boolean {
+  if (runner.scaleSetState !== undefined && runner.scaleSetState !== 'provisioning') return false;
+  if (runner.runnerName !== undefined || runner.githubRunnerId !== undefined) return false;
+  const launchTime = runner.launchTime?.getTime();
+  if (launchTime === undefined || !Number.isFinite(launchTime)) return false;
+  return now - launchTime >= ABANDONED_LAUNCH_GRACE_MINUTES * 60_000;
+}
+
 function isWithinBootTimeout(runner: OwnedEc2Runner, bootTimeoutMinutes: number, now: number): boolean {
   const launchTime = runner.launchTime?.getTime();
   if (launchTime === undefined || !Number.isFinite(launchTime)) return false;
