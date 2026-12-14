@@ -151,6 +151,32 @@ resource "terraform_data" "validate_contract" {
     precondition {
       condition = alltrue([
         for runner_config in values(var.runner_configs) : (
+          length(runner_config.scale_set.runner.min_runners_schedule) <= 32 &&
+          alltrue([
+            for window in runner_config.scale_set.runner.min_runners_schedule : (
+              length(window.days) > 0 &&
+              length(distinct(window.days)) == length(window.days) &&
+              alltrue([for day in window.days : contains(["sun", "mon", "tue", "wed", "thu", "fri", "sat"], day)]) &&
+              can(regex("^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$", window.start)) &&
+              can(regex("^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$", window.end)) &&
+              try(
+                tonumber(substr(window.start, 0, 2)) * 60 + tonumber(substr(window.start, 3, 2)) <
+                tonumber(substr(window.end, 0, 2)) * 60 + tonumber(substr(window.end, 3, 2)),
+                false
+              ) &&
+              window.min_runners >= 0 &&
+              floor(window.min_runners) == window.min_runners &&
+              window.min_runners <= runner_config.scale_set.runner.max_runners
+            )
+          ])
+        )
+      ])
+      error_message = "scale_set.runner.min_runners_schedule holds at most 32 windows; each has distinct days from sun, mon, tue, wed, thu, fri, sat, a UTC start and end as HH:MM (00:00 through 24:00) with start before end (split an overnight window in two), and an integer min_runners from 0 through max_runners."
+    }
+
+    precondition {
+      condition = alltrue([
+        for runner_config in values(var.runner_configs) : (
           can(regex("^[a-z][a-z0-9_-]{0,63}$", runner_config.compute_provider.type)) &&
           can(keys(jsondecode(runner_config.compute_provider.capabilities.scale_set.configuration_json))) &&
           length(runner_config.compute_provider.capabilities.scale_set.environment_variables) <= 64 &&

@@ -375,7 +375,25 @@ The scale-set lane itself defaults to `runner.group_name = "Default"`,
 runner directory). Set `runner.work_folder` to an absolute path such as `/home/runner/work` to match
 the workspace layout of GitHub-hosted runners: `actions/cache` stores paths relative to
 `GITHUB_WORKSPACE` and versions entries by path, so caches saved by GitHub-hosted jobs only restore
-to the same locations when the layout matches. Configure the GitHub scope, scale-set
+to the same locations when the layout matches.
+
+`runner.min_runners_schedule` (default `[]`) keeps more idle runners in weekly UTC windows, for example
+warm runners in working hours only:
+
+```hcl
+min_runners_schedule = [
+  { days = ["mon", "tue", "wed", "thu", "fri"], start = "12:00", end = "24:00", min_runners = 6 },
+]
+```
+
+Inside an open window the controller uses the larger of `min_runners` and the window's `min_runners`
+(the largest when windows overlap); outside every window, `min_runners`. `start` is inclusive and `end`
+exclusive, `HH:MM` from `00:00` through `24:00`, and a window does not cross midnight: write an
+overnight window as two. The controller evaluates the schedule on every reconcile (at least once a
+minute), so a window opens and closes within about a minute without a redeploy; idle runners above the
+new minimum are scaled down when it closes.
+
+Configure the GitHub scope, scale-set
 name, runner owner, and GitHub App SSM references in the lane; credential values
 are not placed in the controller manifest.
 

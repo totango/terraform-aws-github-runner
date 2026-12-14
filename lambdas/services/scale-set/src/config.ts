@@ -29,6 +29,7 @@ export interface ScaleSetReconcilerConfig {
     configuration: Readonly<Record<string, JsonValue>>;
   };
   minRunners: number;
+  minRunnersSchedule?: readonly MinRunnersWindow[];
   maxRunners: number;
   bootTimeoutMinutes: number;
   sessionOwner: string;
@@ -36,6 +37,19 @@ export interface ScaleSetReconcilerConfig {
   forceGhes: boolean;
   sslVerify: boolean;
   userAgent?: string;
+}
+
+/**
+ * A weekly UTC window in which at least `minRunners` runners are kept. `days` are UTC weekdays
+ * (0 = Sunday, as Date.getUTCDay), `startMinute` is inclusive and `endMinute` exclusive, both
+ * minutes after midnight UTC (end at most 1440). A window never crosses midnight; an overnight
+ * window is two windows.
+ */
+export interface MinRunnersWindow {
+  days: readonly number[];
+  startMinute: number;
+  endMinute: number;
+  minRunners: number;
 }
 
 export interface ScaleSetControllerManifest {
@@ -70,6 +84,9 @@ const DEFAULT_SESSION_CLOSE_TIMEOUT_SECONDS = 10;
 const DEFAULT_RECONNECT_INITIAL_BACKOFF_SECONDS = 1;
 const DEFAULT_RECONNECT_MAX_BACKOFF_SECONDS = 30;
 const MAX_RECONCILERS = 1000;
+const MAX_MIN_RUNNERS_WINDOWS = 32;
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
+const WINDOW_TIME = /^([01][0-9]|2[0-3]):([0-5][0-9])$|^24:00$/;
 const MAX_PROVIDER_CONFIG_NODES = 10_000;
 const MAX_PROVIDER_CONFIG_DEPTH = 32;
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -386,6 +403,7 @@ export function parseScaleSetReconcilerConfig(
       'githubApp',
       'computeProvider',
       'minRunners',
+      'minRunnersSchedule',
       'maxRunners',
       'bootTimeoutMinutes',
       'sessionOwner',
@@ -407,6 +425,11 @@ export function parseScaleSetReconcilerConfig(
       ? DEFAULT_BOOT_TIMEOUT_MINUTES
       : integer(record, 'bootTimeoutMinutes', path, 1, MAX_BOOT_TIMEOUT_MINUTES);
   if (minRunners > maxRunners) throw new ScaleSetConfigurationError(`${path}.minRunners must not exceed maxRunners`);
+  const minRunnersSchedule = parseMinRunnersSchedule(
+    record.minRunnersSchedule,
+    `${path}.minRunnersSchedule`,
+    maxRunners,
+  );
   const sessionOwner = optionalString(record, 'sessionOwner', path) ?? defaultSessionOwner(groupName, runnerConfigName);
   if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(sessionOwner)) {
     throw new ScaleSetConfigurationError(`${path}.sessionOwner is invalid`);
@@ -457,6 +480,7 @@ export function parseScaleSetReconcilerConfig(
     githubApp: parseGitHubApp(record.githubApp, `${path}.githubApp`),
     computeProvider: parseComputeProvider(record.computeProvider, `${path}.computeProvider`),
     minRunners,
+    ...(minRunnersSchedule === undefined ? {} : { minRunnersSchedule }),
     maxRunners,
     bootTimeoutMinutes,
     sessionOwner,
@@ -465,6 +489,62 @@ export function parseScaleSetReconcilerConfig(
     sslVerify: optionalBoolean(record, 'sslVerify', path, true),
     ...(userAgent === undefined ? {} : { userAgent }),
   };
+}
+
+function parseWindowTime(value: unknown, path: string): number {
+  const match = typeof value === 'string' ? WINDOW_TIME.exec(value) : null;
+  if (match === null) throw new ScaleSetConfigurationError(`${path} must be a UTC time HH:MM (00:00 through 24:00)`);
+  return match[1] === undefined ? 1440 : Number(match[1]) * 60 + Number(match[2]);
+}
+
+function parseMinRunnersSchedule(
+  value: unknown,
+  path: string,
+  maxRunners: number,
+): readonly MinRunnersWindow[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_MIN_RUNNERS_WINDOWS) {
+    throw new ScaleSetConfigurationError(`${path} must be an array with at most ${MAX_MIN_RUNNERS_WINDOWS} windows`);
+  }
+  return value.map((entry, index) => {
+    const windowPath = `${path}[${index}]`;
+    const record = objectValue(entry, windowPath);
+    exactKeys(record, ['days', 'start', 'end', 'minRunners'], windowPath);
+    const days = record.days;
+    if (!Array.isArray(days) || days.length === 0 || new Set(days).size !== days.length) {
+      throw new ScaleSetConfigurationError(`${windowPath}.days must be a non-empty list of distinct weekdays`);
+    }
+    const dayNumbers = days.map((day, dayIndex) => {
+      const dayNumber = WEEKDAYS.indexOf(day as (typeof WEEKDAYS)[number]);
+      if (dayNumber < 0) {
+        throw new ScaleSetConfigurationError(`${windowPath}.days[${dayIndex}] must be one of ${WEEKDAYS.join(', ')}`);
+      }
+      return dayNumber;
+    });
+    const startMinute = parseWindowTime(record.start, `${windowPath}.start`);
+    const endMinute = parseWindowTime(record.end, `${windowPath}.end`);
+    if (startMinute >= endMinute) {
+      throw new ScaleSetConfigurationError(`${windowPath}.end must be after start (split an overnight window in two)`);
+    }
+    const minRunners = integer(record, 'minRunners', windowPath, 0, maxRunners);
+    return { days: dayNumbers, startMinute, endMinute, minRunners };
+  });
+}
+
+/** The configured minRunners, raised by every schedule window open at `now` (UTC). */
+export function effectiveMinRunners(
+  config: Pick<ScaleSetReconcilerConfig, 'minRunners' | 'minRunnersSchedule'>,
+  now: Date,
+): number {
+  const day = now.getUTCDay();
+  const minute = now.getUTCHours() * 60 + now.getUTCMinutes();
+  let minRunners = config.minRunners;
+  for (const window of config.minRunnersSchedule ?? []) {
+    if (window.days.includes(day) && minute >= window.startMinute && minute < window.endMinute) {
+      minRunners = Math.max(minRunners, window.minRunners);
+    }
+  }
+  return minRunners;
 }
 
 function defaultSessionOwner(groupName: string, runnerConfigName: string): string {

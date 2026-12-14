@@ -18,7 +18,12 @@ import type {
   ScaleSetRunnerState,
 } from '@aws-github-runner/compute-providers/scale-set';
 
-import { ScaleSetConfigurationError, type ScaleSetReconcilerConfig, type ScaleSetServiceConfig } from './config';
+import {
+  effectiveMinRunners,
+  ScaleSetConfigurationError,
+  type ScaleSetReconcilerConfig,
+  type ScaleSetServiceConfig,
+} from './config';
 import type { ParameterStore } from './credentials';
 import type { ScaleSetReconcilerStatusReporter } from './health';
 import type { ScaleSetLogger } from './logger';
@@ -70,6 +75,8 @@ export interface ScaleSetReconcilerDependencies {
   closeSignal(timeoutMs: number): AbortSignal;
   parameterStore: ParameterStore;
   createComputeProviderCredentials(roleArn?: string): ScaleSetComputeProviderCredentialProvider | undefined;
+  /** The clock for minRunnersSchedule; defaults to the system time. */
+  now?(): Date;
 }
 
 interface LifecycleObservation {
@@ -99,6 +106,7 @@ export class ScaleSetReconciler {
   private readonly lifecycleLimit: number;
   private resolvedScaleSetId?: number;
   private resolvedRunnerGroupId?: number;
+  private appliedMinRunners?: number;
 
   constructor(
     private readonly config: ScaleSetReconcilerConfig,
@@ -380,11 +388,17 @@ export class ScaleSetReconciler {
     statistics: RunnerScaleSetStatistic,
     signal: AbortSignal,
   ): Promise<void> {
-    const desiredRunners = calculateDesiredRunners(
-      statistics.totalAssignedJobs,
-      this.config.minRunners,
-      this.config.maxRunners,
-    );
+    // Re-evaluated on every reconcile; the message long poll returns at least once a minute, so a
+    // schedule window opens and closes within about a minute of its time.
+    const minRunners = effectiveMinRunners(this.config, this.dependencies.now?.() ?? new Date());
+    if (minRunners !== this.appliedMinRunners) {
+      this.log('info', 'scale_set_min_runners_applied', {
+        minRunners,
+        previousMinRunners: this.appliedMinRunners,
+      });
+      this.appliedMinRunners = minRunners;
+    }
+    const desiredRunners = calculateDesiredRunners(statistics.totalAssignedJobs, minRunners, this.config.maxRunners);
     // A reconcile that has started runs to completion on shutdown: aborting it between CreateFleet and the
     // JIT publication leaves instances that never get a runner configuration and hold capacity until their
     // boot timeout. Half of the shutdown timeout bounds the drain; the session close gets the rest.
