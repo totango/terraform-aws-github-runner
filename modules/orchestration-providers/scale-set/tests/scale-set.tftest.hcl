@@ -1253,3 +1253,96 @@ run "rejects_work_folder_with_parent_segment" {
 
   expect_failures = [terraform_data.validate_contract]
 }
+
+run "omits_an_empty_min_runners_schedule" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for manifest in values(local.group_controller_manifests) : alltrue([
+        for reconciler in jsondecode(manifest).reconcilers : !contains(keys(reconciler), "minRunnersSchedule")
+      ])
+    ])
+    error_message = "A lane without a schedule must keep its manifest unchanged (no minRunnersSchedule)."
+  }
+}
+
+run "passes_a_min_runners_schedule" {
+  command = plan
+
+  variables {
+    runner_configs = merge(run.base_runner_configs.runner_configs, {
+      microvm = merge(run.base_runner_configs.runner_configs.microvm, {
+        scale_set = merge(run.base_runner_configs.runner_configs.microvm.scale_set, {
+          runner = merge(run.base_runner_configs.runner_configs.microvm.scale_set.runner, {
+            min_runners_schedule = [
+              { days = ["mon", "tue", "wed", "thu", "fri"], start = "12:00", end = "24:00", min_runners = 1 },
+            ]
+          })
+        })
+      })
+    })
+  }
+
+  assert {
+    condition = anytrue([
+      for manifest in values(local.group_controller_manifests) : anytrue([
+        for reconciler in jsondecode(manifest).reconcilers : (
+          reconciler.runnerConfigName == "microvm" &&
+          jsonencode(reconciler.minRunnersSchedule) == jsonencode([
+            { days = ["mon", "tue", "wed", "thu", "fri"], end = "24:00", minRunners = 1, start = "12:00" },
+          ])
+        )
+      ])
+    ])
+    error_message = "The schedule must reach the reconciler manifest as minRunnersSchedule."
+  }
+}
+
+run "rejects_an_overnight_min_runners_window" {
+  command = plan
+
+  plan_options {
+    target = [terraform_data.validate_contract]
+  }
+
+  variables {
+    runner_configs = merge(run.base_runner_configs.runner_configs, {
+      microvm = merge(run.base_runner_configs.runner_configs.microvm, {
+        scale_set = merge(run.base_runner_configs.runner_configs.microvm.scale_set, {
+          runner = merge(run.base_runner_configs.runner_configs.microvm.scale_set.runner, {
+            min_runners_schedule = [
+              { days = ["mon"], start = "22:00", end = "02:00", min_runners = 1 },
+            ]
+          })
+        })
+      })
+    })
+  }
+
+  expect_failures = [terraform_data.validate_contract]
+}
+
+run "rejects_a_min_runners_window_above_max_runners" {
+  command = plan
+
+  plan_options {
+    target = [terraform_data.validate_contract]
+  }
+
+  variables {
+    runner_configs = merge(run.base_runner_configs.runner_configs, {
+      microvm = merge(run.base_runner_configs.runner_configs.microvm, {
+        scale_set = merge(run.base_runner_configs.runner_configs.microvm.scale_set, {
+          runner = merge(run.base_runner_configs.runner_configs.microvm.scale_set.runner, {
+            min_runners_schedule = [
+              { days = ["mon"], start = "12:00", end = "13:00", min_runners = 10001 },
+            ]
+          })
+        })
+      })
+    })
+  }
+
+  expect_failures = [terraform_data.validate_contract]
+}

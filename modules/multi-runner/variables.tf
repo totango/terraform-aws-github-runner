@@ -435,6 +435,12 @@ variable "multi_runner_config" {
           max_runners          = optional(number, 10)
           boot_time_in_minutes = optional(number, 10)
           work_folder          = optional(string, "_work")
+          min_runners_schedule = optional(list(object({
+            days        = list(string)
+            start       = string
+            end         = string
+            min_runners = number
+          })), [])
         }), {})
       }), null)
     }), {})

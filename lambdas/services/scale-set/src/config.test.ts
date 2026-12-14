@@ -1,4 +1,5 @@
 import {
+  effectiveMinRunners,
   MAX_MANIFEST_BYTES,
   parseScaleSetControllerManifest,
   parseScaleSetReconcilerConfig,
@@ -120,6 +121,60 @@ describe('parseScaleSetControllerManifest', () => {
       sslVerify: false,
       bootTimeoutMinutes: 30,
     });
+  });
+
+  it('parses a minRunnersSchedule into UTC weekdays and minutes', () => {
+    expect(
+      parseScaleSetReconcilerConfig(
+        runnerConfig({
+          minRunnersSchedule: [
+            { days: ['mon', 'fri'], start: '12:00', end: '24:00', minRunners: 6 },
+            { days: ['sun'], start: '00:00', end: '00:30', minRunners: 0 },
+          ],
+        }),
+        0,
+        'group',
+      ).minRunnersSchedule,
+    ).toEqual([
+      { days: [1, 5], startMinute: 720, endMinute: 1440, minRunners: 6 },
+      { days: [0], startMinute: 0, endMinute: 30, minRunners: 0 },
+    ]);
+    expect(parseScaleSetReconcilerConfig(runnerConfig(), 0, 'group')).not.toHaveProperty('minRunnersSchedule');
+  });
+
+  it.each([
+    [{ days: [], start: '12:00', end: '13:00', minRunners: 1 }, 'non-empty list of distinct weekdays'],
+    [{ days: ['mon', 'mon'], start: '12:00', end: '13:00', minRunners: 1 }, 'non-empty list of distinct weekdays'],
+    [{ days: ['monday'], start: '12:00', end: '13:00', minRunners: 1 }, 'must be one of'],
+    [{ days: ['mon'], start: '12:00', end: '12:00', minRunners: 1 }, 'end must be after start'],
+    [{ days: ['mon'], start: '22:00', end: '02:00', minRunners: 1 }, 'end must be after start'],
+    [{ days: ['mon'], start: '24:00', end: '24:00', minRunners: 1 }, 'end must be after start'],
+    [{ days: ['mon'], start: '9:00', end: '13:00', minRunners: 1 }, 'UTC time HH:MM'],
+    [{ days: ['mon'], start: '12:00', end: '24:01', minRunners: 1 }, 'UTC time HH:MM'],
+    [{ days: ['mon'], start: '12:00', end: '13:00', minRunners: 21 }, 'between 0 and 20'],
+    [{ days: ['mon'], start: '12:00', end: '13:00', minRunners: 1, timeZone: 'UTC' }, 'unknown field'],
+  ])('rejects the schedule window %j', (window, message) => {
+    expect(() => parseScaleSetReconcilerConfig(runnerConfig({ minRunnersSchedule: [window] }), 0, 'group')).toThrow(
+      message,
+    );
+  });
+
+  it('raises minRunners only inside a window, by the largest open window', () => {
+    const config = {
+      minRunners: 1,
+      minRunnersSchedule: [
+        { days: [1, 2, 3, 4, 5], startMinute: 720, endMinute: 1440, minRunners: 6 },
+        { days: [1], startMinute: 780, endMinute: 840, minRunners: 8 },
+        { days: [1], startMinute: 0, endMinute: 1440, minRunners: 0 },
+      ],
+    };
+    expect(effectiveMinRunners(config, new Date('2026-12-14T11:59:59Z'))).toBe(1); // Monday, before
+    expect(effectiveMinRunners(config, new Date('2026-12-14T12:00:00Z'))).toBe(6); // start is inclusive
+    expect(effectiveMinRunners(config, new Date('2026-12-14T13:30:00Z'))).toBe(8); // both open
+    expect(effectiveMinRunners(config, new Date('2026-12-14T23:59:59Z'))).toBe(6);
+    expect(effectiveMinRunners(config, new Date('2026-12-15T00:00:00Z'))).toBe(1); // end is exclusive
+    expect(effectiveMinRunners(config, new Date('2026-12-12T14:00:00Z'))).toBe(1); // Saturday
+    expect(effectiveMinRunners({ minRunners: 2 }, new Date('2026-12-14T14:00:00Z'))).toBe(2);
   });
 
   it('accepts an absolute work folder', () => {

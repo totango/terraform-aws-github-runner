@@ -550,6 +550,52 @@ describe('ScaleSetReconciler', () => {
   });
 });
 
+describe('ScaleSetReconciler minRunnersSchedule', () => {
+  async function desiredAt(now: string): Promise<{ desired: unknown; info: unknown[][] }> {
+    const abort = new AbortController();
+    const session = {
+      session: { statistics: undefined },
+      getMessage: vi.fn().mockResolvedValue(message()),
+      deleteMessage: vi.fn(),
+      acquireJobs: vi.fn(),
+      close: vi.fn(),
+    };
+    const reconcile = vi.fn(async () => {
+      abort.abort();
+      return result();
+    });
+    const { dependencies } = fixture({ session, reconcile });
+    dependencies.now = () => new Date(now);
+    await new ScaleSetReconciler(
+      {
+        ...config,
+        minRunners: 1,
+        // Weekdays 12:00-24:00 UTC: 6 warm runners.
+        minRunnersSchedule: [{ days: [1, 2, 3, 4, 5], startMinute: 720, endMinute: 1440, minRunners: 6 }],
+      },
+      serviceConfig,
+      dependencies,
+    ).run(abort.signal, reporter());
+    return {
+      desired: (reconcile.mock.calls[0] as unknown[])[0],
+      info: vi.mocked(dependencies.logger.info).mock.calls,
+    };
+  }
+
+  it('keeps the window minimum idle on top of assigned jobs while a window is open', async () => {
+    // Monday 14:00 UTC, one assigned job.
+    const { desired, info } = await desiredAt('2026-12-14T14:00:00Z');
+    expect(desired).toMatchObject({ desiredRunners: 7 });
+    expect(info).toContainEqual(['scale_set_min_runners_applied', expect.objectContaining({ minRunners: 6 })]);
+  });
+
+  it('falls back to minRunners outside every window', async () => {
+    // Saturday 14:00 UTC, then Monday 11:59 UTC.
+    expect((await desiredAt('2026-12-12T14:00:00Z')).desired).toMatchObject({ desiredRunners: 2 });
+    expect((await desiredAt('2026-12-14T11:59:59Z')).desired).toMatchObject({ desiredRunners: 2 });
+  });
+});
+
 describe('reconciler helpers', () => {
   it('calculates bounded desired capacity', () => {
     expect(calculateDesiredRunners(5, 2, 6)).toBe(6);

@@ -95,7 +95,22 @@ locals {
             configuration = jsondecode(var.runner_configs[runner_name].compute_provider.capabilities.scale_set.configuration_json)
           }
           userAgent = var.runner_configs[runner_name].github.user_agent
-        })
+          },
+          # Weekly UTC windows that raise minRunners; the controller evaluates them on every reconcile.
+          # Left out when empty, so a lane without a schedule keeps its manifest.
+          {
+            for key, schedule in {
+              minRunnersSchedule = [
+                for window in var.runner_configs[runner_name].scale_set.runner.min_runners_schedule : {
+                  days       = window.days
+                  start      = window.start
+                  end        = window.end
+                  minRunners = window.min_runners
+                }
+              ]
+            } : key => schedule if length(schedule) > 0
+          },
+        )
       }
     }
   ]...)
